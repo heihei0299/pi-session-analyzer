@@ -5,18 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/heihei0299/token-analyzer/internal/db"
 	sourcequery "github.com/heihei0299/token-analyzer/internal/query"
+	"github.com/heihei0299/token-analyzer/internal/refreshwatch"
+	"github.com/heihei0299/token-analyzer/internal/rename"
 	"github.com/heihei0299/token-analyzer/internal/sessiondata"
 )
 
 //go:embed webui.html
 var webUIContent []byte
 
-const ActiveThreshold = 5 * time.Minute
+// ActiveThreshold is how recently a session file must have been written
+// for a rename to count as racing an active session.
+const ActiveThreshold = rename.ActiveThreshold
 const maxRenameBodyBytes int64 = 1 << 20
 
 type Options struct {
@@ -35,9 +38,7 @@ type Server struct {
 	// refresh orchestration：GET 只读快照，同步只走 RefreshNow
 	//（启动初次同步 + watcher 变更触发），并发触发由 refresh 包串行化。
 	// 错误按源记录：pi 查询只看 pi 的同步状态，不被 Codex 失败污染。
-	refreshMu      sync.RWMutex
-	lastRefreshErr map[string]error
-	lastRefreshAt  time.Time
+	coord *refreshwatch.Coordinator
 }
 
 func NewServer(dir string, options ...Options) *Server {
@@ -48,10 +49,12 @@ func NewServer(dir string, options ...Options) *Server {
 	if opts.Source == "" {
 		opts.Source = "pi"
 	}
+	cfg := sourcequery.Config{PiDir: dir, Source: opts.Source, CodexDir: opts.CodexDir, DBPath: opts.DBPath}
 	s := &Server{
-		queryConfig: sourcequery.Config{PiDir: dir, Source: opts.Source, CodexDir: opts.CodexDir, DBPath: opts.DBPath},
+		queryConfig: cfg,
 		mux:         http.NewServeMux(),
 		now:         opts.Now,
+		coord:       refreshwatch.New(refreshwatch.Config{Query: cfg, Now: opts.Now}),
 	}
 	s.registerRoutes()
 	return s

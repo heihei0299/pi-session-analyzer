@@ -4,7 +4,7 @@ LDFLAGS := -s -w -X main.Version=$(VERSION)
 BIN_DIR = dist
 BINARY_NAME = token-analyzer
 
-.PHONY: all build test clean release
+.PHONY: all build test clean release desktop desktop-dev desktop-test
 
 all: test build
 
@@ -15,11 +15,21 @@ build:
 	go build -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(BINARY_NAME) ./cmd/token-analyzer
 	@echo "Build successful: $(BIN_DIR)/$(BINARY_NAME)"
 
+# 桌面 App：MyGo 原生 UI，独立子模块（Go 1.27.3+），产物在 desktop/build/。
+desktop:
+	go -C desktop tool mygo build
+
+desktop-dev:
+	go -C desktop tool mygo dev
+
+desktop-test:
+	go -C desktop test ./...
+
 test:
 	go test -v ./...
 
 clean:
-	rm -rf $(BIN_DIR)/token-analyzer*
+	rm -rf $(BIN_DIR)/token-analyzer* desktop/build desktop/.mygo
 
 release:
 	@mkdir -p $(BIN_DIR)

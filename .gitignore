@@ -1,9 +1,12 @@
 node_modules/
 *.log
 dist/
+# MyGo desktop build outputs
+/desktop/build/
+/desktop/.mygo/
+/desktop/desktop
+desktop/mygo_windows_*.syso
 .codegraph/
-问题汇总.md
-推送失败.md
 .opencode/
 .pi/CONTEXT.md
 data/
@@ -21,4 +24,4 @@ opencode-analyzer/opencode-analyzer
 # 其余文档保留在本地磁盘，不纳入版本控制
 *.md
 !README*.md
-/docs/
+/doc/

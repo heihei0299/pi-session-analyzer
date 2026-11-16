@@ -51,3 +51,39 @@ jobs:
         run: |
           ./dist/token-analyzer-linux-amd64 --version
           ./dist/token-analyzer-linux-amd64 --help
+
+  # 桌面 App 是独立的 Go 子模块，需要 MyGo v0.9.2 要求的 Go 1.27；根模块
+  # 仍用 Go 1.23 验证 CLI 的兼容性。
+  desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: false
+
+      - name: Check Desktop Formatting
+        run: |
+          test -z "$(gofmt -l desktop)"
+
+      - name: Run Desktop Vet
+        env:
+          GOMAXPROCS: "2"
+        run: |
+          go -C desktop vet ./...
+
+      - name: Run Desktop Tests (headless native UI)
+        env:
+          GOMAXPROCS: "2"
+          TOKEN_ANALYZER_DB: ""
+        run: |
+          go -C desktop test -p 1 ./...
+
+      - name: Compile Desktop App
+        run: |
+          go -C desktop build -o /dev/null .

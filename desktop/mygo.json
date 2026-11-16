@@ -1,0 +1,13 @@
+{
+  "name": "Token Analyzer Desktop",
+  "slug": "token-analyzer-desktop",
+  "identifier": "com.heihei0299.token-analyzer",
+  "version": "0.1.0",
+  "main": ".",
+  "out": "build",
+  "linux": {
+    "command": "token-analyzer-desktop",
+    "comment": "Pi and Codex token usage ledger",
+    "categories": ["Development", "Utility"]
+  }
+}

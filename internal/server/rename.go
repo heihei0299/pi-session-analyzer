@@ -7,15 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
-	"time"
 
-	"github.com/heihei0299/token-analyzer/internal/db"
-	"github.com/heihei0299/token-analyzer/internal/pi"
 	sourcequery "github.com/heihei0299/token-analyzer/internal/query"
-	"github.com/heihei0299/token-analyzer/internal/refresh"
+	"github.com/heihei0299/token-analyzer/internal/rename"
 	"github.com/heihei0299/token-analyzer/internal/sessiondata"
 )
 
@@ -95,15 +90,9 @@ type renameRequest struct {
 	Name      string `json:"name"`
 }
 
-func sanitizeFilename(name string) string {
-	return strings.TrimSpace(strings.Map(func(r rune) rune {
-		if r < 0x20 || strings.ContainsRune(`/\\:*?"<>|`, r) {
-			return -1
-		}
-		return r
-	}, name))
-}
-
+// handleApiSessionRename 校验请求体后交给 internal/rename 执行：
+// 目录/根绑定/符号链接/活跃会话/UUID 尾缀等约束在 rename 包内实现，
+// 桌面 App 走同一条路径。
 func (s *Server) handleApiSessionRename(w http.ResponseWriter, r *http.Request) {
 	if s.rejectNonPiSource(w, r.URL.Query(), "重命名") {
 		return
@@ -122,104 +111,30 @@ func (s *Server) handleApiSessionRename(w http.ResponseWriter, r *http.Request) 
 		sendError(w, http.StatusBadRequest, "Bad Request", "请求体不是合法 JSON")
 		return
 	}
-	if strings.TrimSpace(req.SessionId) == "" {
-		sendError(w, http.StatusBadRequest, "Bad Request", "缺少 sessionId")
-		return
-	}
-	sanitized := sanitizeFilename(req.Name)
-	if sanitized == "" {
-		sendError(w, http.StatusBadRequest, "Bad Request", "显示名非法（去除非法字符后为空）")
-		return
-	}
 
-	resolved, err := pi.ResolvePiSessionRoot(
-		os.Getenv("PI_CODING_AGENT_SESSION_DIR"),
-		s.queryConfig.PiDir,
-		pi.GetPiNativeSessionDir(),
-	)
+	fileName, err := rename.Session(rename.Config{PiDir: s.queryConfig.PiDir, DBPath: s.queryConfig.DBPath}, req.SessionId, req.Name)
 	if err != nil {
-		sendError(w, http.StatusBadRequest, "Bad Request", err.Error())
+		s.sendRenameError(w, err)
 		return
-	}
-	if resolved.Root != "" {
-		resolved.Root, err = db.CanonicalSourceRoot(resolved.Root)
-		if err != nil {
-			sendQueryError(w, err)
-			return
-		}
-	}
-	ledger, err := db.OpenReadOnly(db.ResolveDbPathFromEnv(s.queryConfig.DBPath))
-	if err != nil {
-		sendQueryError(w, err)
-		return
-	}
-	defer ledger.Close()
-	if err := db.CheckPinnedSourceRoot(ledger, "pi", resolved.Root); err != nil {
-		sendQueryError(w, err)
-		return
-	}
-	matchedFile, err := pi.FindSessionFileByHeaderID(resolved.Root, resolved.Layout, req.SessionId)
-	if err != nil {
-		sendError(w, http.StatusNotFound, "Not Found", fmt.Sprintf("会话不存在: %s", req.SessionId))
-		return
-	}
-
-	base := strings.TrimSuffix(filepath.Base(matchedFile), ".jsonl")
-	idx := strings.LastIndex(base, "_")
-	if idx <= 0 || idx == len(base)-1 {
-		sendError(w, http.StatusBadRequest, "Bad Request", "无法识别会话 UUID（文件名缺少 _<UUID> 尾缀）")
-		return
-	}
-	tail := base[idx+1:]
-	if tail != req.SessionId {
-		sendError(w, http.StatusBadRequest, "Bad Request", "会话 UUID 与 header id 不一致")
-		return
-	}
-
-	if err := pi.VerifyPinnedSessionFile(resolved.Root, matchedFile); err != nil {
-		sendQueryError(w, err)
-		return
-	}
-	fi, err := os.Stat(matchedFile)
-	if err != nil {
-		sendError(w, http.StatusInternalServerError, "Internal Server Error", err.Error())
-		return
-	}
-	if time.Since(fi.ModTime()) <= ActiveThreshold {
-		sendError(w, http.StatusConflict, "Conflict", "会话活跃中，稍后再试")
-		return
-	}
-
-	target := filepath.Join(filepath.Dir(matchedFile), fmt.Sprintf("%s_%s.jsonl", sanitized, tail))
-	if err := pi.VerifyPinnedTarget(resolved.Root, target); err != nil {
-		sendQueryError(w, err)
-		return
-	}
-	if target != matchedFile {
-		if _, err := os.Stat(target); err == nil {
-			sendError(w, http.StatusConflict, "Conflict", "同名文件已存在")
-			return
-		}
-		if err := pi.VerifyPinnedSessionFile(resolved.Root, matchedFile); err != nil {
-			sendQueryError(w, err)
-			return
-		}
-		if err := os.Rename(matchedFile, target); err != nil {
-			sendError(w, http.StatusInternalServerError, "Internal Server Error", err.Error())
-			return
-		}
-		if err := refresh.Refresh(refresh.Config{PiDir: s.queryConfig.PiDir, DBPath: s.queryConfig.DBPath, Source: "pi"}); err != nil {
-			sendError(w, http.StatusServiceUnavailable, "Service Unavailable", fmt.Sprintf("文件已改名但 snapshot refresh failed: %v", err))
-			return
-		}
-		if _, err := sourcequery.QueryDetail(s.queryConfig, req.SessionId); err != nil {
-			sendError(w, http.StatusServiceUnavailable, "Service Unavailable", fmt.Sprintf("文件已改名但 snapshot refresh failed: snapshot verification: %v", err))
-			return
-		}
 	}
 
 	sendJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
-		"fileName": filepath.Base(target),
+		"fileName": fileName,
 	})
+}
+
+func (s *Server) sendRenameError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, rename.ErrSessionNotFound):
+		sendError(w, http.StatusNotFound, "Not Found", err.Error())
+	case errors.Is(err, rename.ErrSessionActive), errors.Is(err, rename.ErrTargetExists):
+		sendError(w, http.StatusConflict, "Conflict", err.Error())
+	case errors.Is(err, rename.ErrInvalidName), errors.Is(err, rename.ErrUUIDMismatch), errors.Is(err, rename.ErrInvalidRoot):
+		sendError(w, http.StatusBadRequest, "Bad Request", err.Error())
+	case errors.Is(err, rename.ErrRefreshAfterRename):
+		sendError(w, http.StatusServiceUnavailable, "Service Unavailable", err.Error())
+	default:
+		sendQueryError(w, err)
+	}
 }
